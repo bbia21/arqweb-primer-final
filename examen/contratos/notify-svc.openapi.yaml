@@ -1,0 +1,227 @@
+openapi: 3.1.0
+info:
+  title: notify-svc – Webhooks salientes firmados
+  version: 1.0.0
+  contact:
+    name: Bianca María Esther Benítez Prieto
+    url: https://github.com/bbia21/arqweb-primer-final
+  description: |
+    Suscripciones de sistemas externos a los eventos de Libre Closet Cloud Native.
+    Expuesto a través del gateway en https://api.librecloset.arqweb.test.
+    El formato de la petición saliente (cabeceras, cuerpo y firma) está en webhook-saliente.md.
+servers:
+  - url: https://api.librecloset.arqweb.test
+tags:
+  - name: subscriptions
+paths:
+  /v2/subscriptions:
+    post:
+      tags: [subscriptions]
+      operationId: createSubscription
+      summary: Alta de una suscripción. El secreto se devuelve solo en esta respuesta.
+      description: Crea la suscripción y genera un secreto HMAC de 32 bytes. Después solo se puede rotar dando de baja y de alta.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SubscriptionRequest" }
+            example:
+              target_url: https://sistema-externo.example/hooks/closet
+              events: [closet.outfit.updated, closet.calendar.*]
+      responses:
+        "201":
+          description: Suscripción creada
+          headers:
+            Location:
+              description: URL de la suscripción creada
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriptionCreated" }
+        "422":
+          description: Cuerpo inválido (URL no http(s) o lista de eventos vacía)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    get:
+      tags: [subscriptions]
+      operationId: listSubscriptions
+      summary: Lista las suscripciones, nunca con el secreto
+      description: Lista todas las suscripciones activas. El secreto nunca se incluye.
+      responses:
+        "200":
+          description: Suscripciones
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriptionList" }
+  /v2/subscriptions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+    get:
+      tags: [subscriptions]
+      operationId: getSubscription
+      summary: Una suscripción, sin el secreto
+      description: Devuelve una suscripción sin su secreto.
+      responses:
+        "200":
+          description: Suscripción
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "404":
+          description: No existe
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      tags: [subscriptions]
+      operationId: deleteSubscription
+      summary: Baja de una suscripción. Las entregas pendientes terminan como failed.
+      description: Da de baja la suscripción. Sus entregas pendientes terminan en failed con last_error subscription_deleted.
+      responses:
+        "204":
+          description: Dada de baja
+        "404":
+          description: No existe
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /v2/subscriptions/{id}/deliveries:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+    get:
+      tags: [subscriptions]
+      operationId: listDeliveries
+      summary: Entregas de una suscripción con estado, intentos y último código HTTP
+      description: Cada entrega corresponde a un evento para esta suscripción; un mismo event_id aparece una sola vez.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: Entregas, de la más nueva a la más vieja
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeliveryList" }
+        "404":
+          description: No existe la suscripción
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /v2/subscriptions/{id}/redrive:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+    post:
+      tags: [subscriptions]
+      operationId: redriveSubscription
+      summary: Vuelve a encolar las entregas failed por errores transitorios (5xx, 429, timeout)
+      description: |
+        Para cuando un suscriptor estuvo caído más tiempo que la ventana de reintentos (1+2+4+8 s).
+        Cada entrega reenviada empieza un ciclo nuevo de hasta 5 intentos. Un 4xx definitivo no se
+        reenvía y una entrega delivered nunca se vuelve a enviar.
+      responses:
+        "202":
+          description: Entregas reenviadas
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subscription_id, redriven, delivery_ids]
+                properties:
+                  subscription_id: { type: string }
+                  redriven: { type: integer }
+                  delivery_ids:
+                    type: array
+                    items: { type: string }
+        "404":
+          description: No existe la suscripción
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+components:
+  parameters:
+    SubscriptionId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    SubscriptionRequest:
+      type: object
+      required: [target_url, events]
+      properties:
+        target_url:
+          type: string
+          format: uri
+          description: URL http(s) a la que se envían los eventos
+        events:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: string
+            description: Tipo de evento; admite * (closet.outfit.*)
+    Subscription:
+      type: object
+      required: [id, target_url, events, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        target_url: { type: string, format: uri }
+        events:
+          type: array
+          items: { type: string }
+        created_at: { type: number, description: Segundos Unix }
+    SubscriptionCreated:
+      allOf:
+        - $ref: "#/components/schemas/Subscription"
+        - type: object
+          required: [secret]
+          properties:
+            secret:
+              type: string
+              description: Secreto HMAC (64 caracteres hex). Solo aparece en la respuesta del alta.
+    SubscriptionList:
+      type: object
+      required: [count, subscriptions]
+      properties:
+        count: { type: integer }
+        subscriptions:
+          type: array
+          items: { $ref: "#/components/schemas/Subscription" }
+    Delivery:
+      type: object
+      required: [delivery_id, subscription_id, event_id, event_type, status, attempts]
+      properties:
+        delivery_id: { type: string }
+        subscription_id: { type: string, format: uuid }
+        event_id: { type: string }
+        event_type: { type: string }
+        status:
+          type: string
+          enum: [pending, delivered, failed]
+        attempts: { type: integer, minimum: 0, maximum: 5 }
+        last_status_code: { type: [integer, "null"] }
+        last_error: { type: [string, "null"], description: "timeout, error de conexión o subscription_deleted" }
+        created_at: { type: [number, "null"] }
+        updated_at: { type: [number, "null"] }
+        next_attempt_at: { type: [number, "null"], description: Solo en pending }
+        delivered_at: { type: [number, "null"] }
+        latency_seconds: { type: [number, "null"], description: Desde que llegó el evento hasta el 2xx }
+        redrives: { type: integer, minimum: 0, description: Veces que se reenvió desde failed }
+    DeliveryList:
+      type: object
+      required: [subscription_id, count, deliveries]
+      properties:
+        subscription_id: { type: string }
+        count: { type: integer }
+        deliveries:
+          type: array
+          items: { $ref: "#/components/schemas/Delivery" }
+    Error:
+      type: object
+      required: [error, detail]
+      properties:
+        error: { type: string }
+        detail: { type: string }

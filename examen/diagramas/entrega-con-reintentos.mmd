@@ -1,0 +1,34 @@
+sequenceDiagram
+    autonumber
+    participant B as event-bridge
+    participant MQ as RabbitMQ (notify.q)
+    participant N as notify-svc
+    participant R as Redis (entregas)
+    participant S as Suscriptor externo
+
+    B->>MQ: publica closet.outfit.updated (event_id E)
+    MQ->>N: entrega el mensaje
+    N->>R: crea entrega D = sha256(sub:E) si no existe, agendada para ya
+    N-->>MQ: ack (recién con la entrega guardada)
+
+    N->>R: toma D vencida (lease 10 s)
+    N->>S: POST intento 1 (X-Event-Id, X-Timestamp, X-Signature)
+    S-->>N: 500
+    N->>R: D pending, attempts=1, próximo intento en 1 s
+
+    Note over N,R: si notify-svc se reinicia acá, D sigue en Redis y se retoma al volver
+
+    N->>R: toma D vencida
+    N->>S: POST intento 2 (nueva firma, mismo cuerpo)
+    S--xN: timeout de 3 s
+    N->>R: D pending, attempts=2, próximo intento en 2 s
+
+    N->>R: toma D vencida
+    N->>S: POST intento 3
+    S-->>N: 200
+    N->>R: D delivered, attempts=3, last_status_code=200, latencia
+
+    alt camino de error: 4xx o 5 intentos agotados
+        N->>R: D failed
+        N->>MQ: publica el detalle en notify.dlq
+    end
