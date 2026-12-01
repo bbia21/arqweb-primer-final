@@ -36,7 +36,7 @@ case "$cmd" in
   resumen)
     id=$(python3 -c "import json;print(json.load(open('$SUB'))['id'])")
     curl -sk "$API/v2/subscriptions/$id/deliveries" > /tmp/e1-entregas.json
-    curl -s "$RX/_requests/e1" > /tmp/e1-recibidas.json
+    curl -s --max-time 3 "$RX/_requests/e1" > /tmp/e1-recibidas.json || echo '{"requests":[]}' > /tmp/e1-recibidas.json
     python3 - <<'PY'
 import json, statistics
 ent = json.load(open("/tmp/e1-entregas.json"))["deliveries"]
