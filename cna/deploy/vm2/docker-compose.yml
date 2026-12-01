@@ -139,7 +139,61 @@ services:
       - /tmp
     deploy: *small
 
+
+  # ---------- notify-svc: webhooks salientes firmados (Primer Final, variante B) ----------
+  notify-db:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    # AOF: los reintentos pendientes y el registro de entregas sobreviven a un reinicio (R4)
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - notifydata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  notify-svc:
+    build: ../../services/notify-svc
+    image: notify-svc:${IMAGE_TAG:-1.0.0}
+    restart: unless-stopped
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318   # trazas a Jaeger (stack obs)
+      REDIS_URL: redis://notify-db:6379/0
+      AMQP_URL: "amqp://${RABBIT_NOTIFY_USER:-notify}:${RABBIT_NOTIFY_PASSWORD}@rabbitmq:5672/"
+      DECLARE_EXCHANGE: "false"
+    ports:
+      - "8006:8000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy: *small
+
+  # Receptor de prueba para la evidencia EX-B-E1 (no es parte del producto)
+  receptor:
+    build: ../../../examen/receptor
+    image: receptor-webhooks:${IMAGE_TAG:-1.0.0}
+    restart: unless-stopped
+    profiles: ["examen"]
+    environment:
+      RECEIVER_STATE: /data/estado.json   # lo recibido sobrevive a detener el receptor
+    volumes:
+      - receptordata:/data
+    ports:
+      - "9000:8080"
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+
 volumes:
   rabbitdata:
   calendardata:
   statsdata:
+  notifydata:
+  receptordata:

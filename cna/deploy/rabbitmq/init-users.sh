@@ -28,4 +28,7 @@ user "${RABBIT_CALENDAR_USER:-calendar}" "$RABBIT_CALENDAR_PASSWORD" '^calendar\
 # S2: lee su cola y publica stats.outfit.worn
 user "${RABBIT_STATS_USER:-stats}" "$RABBIT_STATS_PASSWORD" '^stats\.q$' '^closet\.events$' '^stats\.q$'
 
+# notify-svc: declara y lee notify.q, la enlaza a closet.events y publica en notify.dlq
+user "${RABBIT_NOTIFY_USER:-notify}" "$RABBIT_NOTIFY_PASSWORD" '^notify\.(q|dlq)$' '^(notify\.(q|dlq)|amq\.default)$' '^(notify\.q|closet\.events)$'
+
 ctl list_permissions -p /
