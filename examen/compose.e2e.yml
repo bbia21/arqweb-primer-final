@@ -1,0 +1,59 @@
+# Entorno del CI (make examen-e2e): broker, notify-svc con su Redis, un receptor falso y el gateway
+# Nginx con TLS delante de /v2/subscriptions. No usa la VM ni secretos del estudiante.
+# El monolito no hace falta: los eventos se publican en el broker como lo haría el event-bridge.
+name: examen
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: examen
+      RABBITMQ_DEFAULT_PASS: examen
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  notify-db:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  notify-svc:
+    build: ../cna/services/notify-svc
+    environment:
+      AMQP_URL: amqp://examen:examen@rabbitmq:5672/
+      REDIS_URL: redis://notify-db:6379/0
+      DECLARE_EXCHANGE: "true"
+      BACKOFF_SECONDS: "${BACKOFF_SECONDS:-1,2,4,8,16}"
+      MAX_ATTEMPTS: "${MAX_ATTEMPTS:-5}"
+      ATTEMPT_TIMEOUT_SECONDS: "${ATTEMPT_TIMEOUT_SECONDS:-3}"
+      LEASE_SECONDS: "5"
+    ports:
+      - "8006:8000"
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      notify-db: { condition: service_healthy }
+
+  receptor:
+    build: ./receptor
+    ports:
+      - "9000:8080"
+
+  gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./gateway/certs:/etc/nginx/certs:ro
+    ports:
+      - "8443:443"
+    depends_on:
+      notify-svc: { condition: service_healthy }
