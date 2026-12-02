@@ -109,6 +109,8 @@ def test_redrive_reenvia_las_fallidas_por_caida_pero_no_un_4xx(store):
         await procesar(disp, store, did)
         d = store.delivery_out(await store.get_delivery(did))
         assert d["status"] == "delivered" and d["redrives"] == 1 and len(recibidas) == 6
+        # El redrive empieza un ciclo nuevo pero no pierde el historial: 5 fallidos + 1 exitoso
+        assert d["attempts"] == 1 and d["total_attempts"] == 6
         assert await store.redrive(sub["id"]) == []          # una entregada no se reenvía
 
         _, did4, _, http4 = await preparar(store, [400], url="http://receptor/hooks/b")
@@ -116,4 +118,41 @@ def test_redrive_reenvia_las_fallidas_por_caida_pero_no_un_4xx(store):
         await procesar(disp4, store, did4)
         sub4 = (await store.get_delivery(did4))["subscription_id"]
         assert await store.redrive(sub4) == []               # un 4xx definitivo no se reenvía
+    asyncio.run(run())
+
+
+def test_un_suscriptor_lento_con_muchas_entregas_no_ocupa_todos_los_lugares(store):
+    """R3: aunque el suscriptor lento acumule más entregas que el tope global, el otro no espera."""
+    async def run():
+        lento = await store.create_subscription("http://lento/hooks", ["closet.outfit.updated"])
+        rapido = await store.create_subscription("http://rapido/hooks", ["closet.outfit.updated"])
+        for i in range(30):
+            ev = {"event_id": f"lento-{i}", "type": "closet.outfit.updated"}
+            await store.create_delivery(lento, ev, json.dumps(ev))
+        ev = {"event_id": "rapido-1", "type": "closet.outfit.updated"}
+        did_rapido, _ = await store.create_delivery(rapido, ev, json.dumps(ev))
+        recibido_rapido = []
+
+        async def handler(request: httpx.Request):
+            if request.url.host == "lento":
+                await asyncio.sleep(2)
+            else:
+                recibido_rapido.append(time.perf_counter())
+            return httpx.Response(200)
+
+        async def publish(p):
+            pass
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        disp = Dispatcher(store, http, settings(attempt_timeout_seconds=5, max_concurrency=10,
+                                                 max_per_subscriber=3), publish)
+        t0 = time.perf_counter()
+        tareas = [asyncio.create_task(disp.attempt(d)) for d in await store.claim_due(time.time() + 1, 5, limit=100)]
+        await asyncio.gather(*tareas)
+        assert recibido_rapido and recibido_rapido[0] - t0 < 0.5, "el rápido no esperó al lento"
+        assert max(disp.per_sub.values(), default=0) == 0
+        # Las del lento que superaban su límite se postergaron sin gastar intentos
+        pendientes = [store.delivery_out(await store.get_delivery(d)) for d in
+                      await store.r.zrange("notify:schedule", 0, -1)]
+        assert pendientes and all(p["attempts"] == 0 for p in pendientes)
+        assert (await store.get_delivery(did_rapido))["status"] == "delivered"
     asyncio.run(run())

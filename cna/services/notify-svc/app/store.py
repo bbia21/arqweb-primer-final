@@ -125,6 +125,7 @@ class Store:
             "request_id": event.get("request_id") or "",
             "status": PENDING,
             "attempts": 0,
+            "total_attempts": 0,
             "last_status_code": "",
             "last_error": "",
             "created_at": f"{now:.3f}",
@@ -150,7 +151,10 @@ class Store:
         return raw or None
 
     async def record(self, did: str, status: str, attempts: int, status_code: int | None, error: str,
-                     next_attempt_at: float | None = None, latency: float | None = None) -> None:
+                     next_attempt_at: float | None = None, latency: float | None = None,
+                     count_attempt: bool = True) -> None:
+        """Guarda el resultado de un intento. total_attempts acumula todos los intentos, también los
+        anteriores a un redrive, para que el historial no se pierda."""
         now = time.time()
         fields = {
             "status": status,
@@ -165,6 +169,8 @@ class Store:
             fields["latency_seconds"] = "" if latency is None else f"{latency:.3f}"
         async with self.r.pipeline(transaction=True) as p:
             p.hset(delivery_key(did), mapping={k: str(v) for k, v in fields.items()})
+            if count_attempt:
+                p.hincrby(delivery_key(did), "total_attempts", 1)
             if status == PENDING and next_attempt_at is not None:
                 p.zadd(SCHEDULE, {did: next_attempt_at})
             else:
@@ -176,6 +182,8 @@ class Store:
 
         Se usa después de que un suscriptor estuvo caído más tiempo que la ventana de reintentos.
         Un 4xx definitivo no se reenvía, y una entrega delivered nunca se toca.
+        attempts vuelve a 0 (empieza un ciclo nuevo de 5 intentos), pero total_attempts conserva
+        los intentos anteriores y redrives cuenta cuántas veces se reenvió.
         """
         now = time.time() if now is None else now
         redriven = []
@@ -194,6 +202,10 @@ class Store:
                 await p.execute()
             redriven.append(did)
         return redriven
+
+    async def reschedule(self, did: str, when: float) -> None:
+        """Posterga una entrega sin contar un intento (la usa el límite por suscriptor)."""
+        await self.r.zadd(SCHEDULE, {did: when}, xx=True)
 
     async def unschedule(self, did: str) -> None:
         await self.r.zrem(SCHEDULE, did)
@@ -221,6 +233,7 @@ class Store:
             "event_type": d["event_type"],
             "status": d["status"],
             "attempts": int(d["attempts"]),
+            "total_attempts": int(d.get("total_attempts") or d["attempts"]),
             "last_status_code": num(d.get("last_status_code"), int),
             "last_error": d.get("last_error") or None,
             "created_at": num(d.get("created_at")),

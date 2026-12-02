@@ -1,5 +1,6 @@
 """Envío de webhooks: un planificador toma las entregas vencidas y lanza cada intento en su propia
-tarea, así un suscriptor lento no demora a los demás (R3).
+tarea. Hay un tope global de intentos simultáneos y otro por suscriptor: un suscriptor lento ocupa
+como máximo max_per_subscriber lugares y no puede demorar a los demás aunque acumule entregas (R3).
 """
 import asyncio
 import json
@@ -7,6 +8,8 @@ import logging
 import time
 
 import httpx
+from collections import defaultdict
+
 from prometheus_client import Counter, Gauge, Histogram
 
 from .logic import DELIVERED, FAILED, PENDING, classify, decide, next_delay, sign
@@ -15,7 +18,8 @@ log = logging.getLogger("dispatcher")
 
 DELIVERIES = Counter(
     "notify_deliveries_total",
-    "Intentos de entrega por resultado (delivered, retry, failed)",
+    "Intentos de entrega por resultado: delivered y failed cierran una entrega, retry es un intento "
+    "fallido que se va a repetir (delivered + failed = entregas terminadas)",
     ["result"],
 )
 LATENCY = Histogram(
@@ -39,6 +43,8 @@ class Dispatcher:
         self.publish_dlq = publish_dlq
         self.sem = asyncio.Semaphore(settings.max_concurrency)
         self.inflight: set[str] = set()
+        self.per_sub: dict[str, int] = defaultdict(int)
+        self.max_per_sub = getattr(settings, "max_per_subscriber", settings.max_concurrency)
         self.tasks: set[asyncio.Task] = set()
 
     async def run(self) -> None:
@@ -59,8 +65,24 @@ class Dispatcher:
 
     async def attempt(self, did: str) -> None:
         try:
-            async with self.sem:
-                await self._attempt(did)
+            d = await self.store.get_delivery(did)
+            if not d or d["status"] != PENDING:
+                await self.store.unschedule(did)
+                return
+            sid = d["subscription_id"]
+            # Límite por suscriptor: si ya tiene sus lugares ocupados, la entrega se posterga sin
+            # contar un intento y el lugar global queda libre para los demás suscriptores.
+            if self.per_sub[sid] >= self.max_per_sub:
+                await self.store.reschedule(did, time.time() + 0.25)
+                return
+            self.per_sub[sid] += 1
+            try:
+                async with self.sem:
+                    await self._attempt(did)
+            finally:
+                self.per_sub[sid] -= 1
+                if self.per_sub[sid] <= 0:
+                    del self.per_sub[sid]
         finally:
             self.inflight.discard(did)
 
@@ -75,7 +97,7 @@ class Dispatcher:
         sub = await self.store.get_subscription(d["subscription_id"], with_secret=True)
         attempts = int(d["attempts"]) + 1
         if not sub:
-            await self.store.record(did, FAILED, attempts - 1, None, "subscription_deleted")
+            await self.store.record(did, FAILED, attempts - 1, None, "subscription_deleted", count_attempt=False)
             DELIVERIES.labels(result=FAILED).inc()
             log.warning("suscripción dada de baja: entrega descartada", extra={"extra_fields": ctx})
             return

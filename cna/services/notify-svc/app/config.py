@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     lease_seconds: float = 10.0
     scheduler_interval_seconds: float = 0.2
     max_concurrency: int = 50
+    # Intentos simultáneos por suscriptor: uno lento no puede ocupar todo max_concurrency (R3)
+    max_per_subscriber: int = 5
 
     @property
     def backoff(self) -> list[float]:
