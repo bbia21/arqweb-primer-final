@@ -1,9 +1,11 @@
 """Receptor de webhooks para el CI y para la evidencia en la VM.
 
 - POST /hooks/{nombre}          recibe una entrega: la guarda, verifica la firma si conoce el secreto
-                                y responde lo que diga su "guion" (por defecto 200).
+                                y responde lo que diga su "guion" (por defecto 200). Si conoce el
+                                secreto y la firma no coincide, la rechaza con 401.
 - POST /_control/{nombre}       configura el guion: {"responses":[500,500,200], "delay_seconds":0, "secret":"..."}
 - GET  /_requests/{nombre}      entregas recibidas por ese nombre
+- DELETE /_requests/{nombre}    borra lo recibido por ese nombre
 - POST /_reset                  borra todo
 
 Cada entrega se escribe en stdout como una línea JSON (sirve de evidencia: firma OK / inválida).
@@ -61,6 +63,13 @@ async def requests_of(name: str):
     return {"name": name, "count": len(RECEIVED.get(name, [])), "requests": RECEIVED.get(name, [])}
 
 
+@app.delete("/_requests/{name}")
+async def clear_requests(name: str):
+    RECEIVED.pop(name, None)
+    save()
+    return {"name": name, "count": 0}
+
+
 @app.post("/_reset")
 async def reset():
     PLANS.clear()
@@ -78,7 +87,10 @@ async def hook(name: str, request: Request):
     ts = request.headers.get("x-timestamp", "")
     sig = request.headers.get("x-signature", "")
     valid = hmac.compare_digest(expected_signature(secret, ts, body), sig) if secret else None
-    status = plan["responses"].pop(0) if plan["responses"] else 200
+    if valid is False:
+        status = 401                     # firma alterada: se rechaza sin consumir el guion
+    else:
+        status = plan["responses"].pop(0) if plan["responses"] else 200
     entry = {
         "name": name, "received_at": received_at, "status_returned": status,
         "event_id": request.headers.get("x-event-id"), "event_type": request.headers.get("x-event-type"),
@@ -89,6 +101,6 @@ async def hook(name: str, request: Request):
     RECEIVED.setdefault(name, []).append(entry)
     save()
     print(json.dumps({k: v for k, v in entry.items() if k != "body"}), flush=True)
-    if plan["delay_seconds"]:
+    if plan["delay_seconds"] and status != 401:
         await asyncio.sleep(plan["delay_seconds"])
     return Response(status_code=status, content=json.dumps({"received": True}), media_type="application/json")

@@ -20,7 +20,7 @@ echo "==> Levantando el entorno e2e"
 if ! "${COMPOSE[@]}" up -d --build --wait --wait-timeout 180; then
   "${COMPOSE[@]}" ps
   "${COMPOSE[@]}" logs --no-color > resultados/logs-e2e.txt 2>&1
-  echo '[{"id":"R1","resultado":"falla","detalle":"el entorno no levantó"}]' > resultados/verificacion.json
+  python3 -c 'import json;print(json.dumps([{"id":f"R{i}","resultado":"falla","detalle":"el entorno e2e no levantó"} for i in range(1,6)],indent=2))' > resultados/verificacion.json
   "${COMPOSE[@]}" down -v
   exit 1
 fi

@@ -53,6 +53,7 @@ services:
     volumes:
       - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./gateway/certs:/etc/nginx/certs:ro
+      - ../cna/deploy/vm1/nginx/api-routes/notify.conf:/etc/nginx/snippets/api-routes/notify.conf:ro
     ports:
       - "8443:443"
     depends_on:

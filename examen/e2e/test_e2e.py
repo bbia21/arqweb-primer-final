@@ -27,6 +27,8 @@ BACKOFF = [float(x) for x in os.getenv("BACKOFF_SECONDS", "1,2,4,8,16").split(",
 T2_RESPONSES = [int(x) for x in os.getenv("T2_RESPONSES", "500,500,200").split(",")]
 T3_STATUS = int(os.getenv("T3_STATUS", "400"))
 SLOW_SECONDS = float(os.getenv("SLOW_SECONDS", "10"))
+# Entregas acumuladas en el suscriptor lento: más que el tope global de intentos simultáneos (50)
+SLOW_BACKLOG = int(os.getenv("SLOW_BACKLOG", "60"))
 
 gw = httpx.Client(base_url=GATEWAY, verify=False, timeout=10)
 rx = httpx.Client(base_url=RECEIVER, timeout=10)
@@ -38,7 +40,7 @@ def wait_until(pred, timeout, interval=0.2, msg="condición"):
     while time.time() < end:
         try:
             last = pred()
-        except (httpx.HTTPError, OSError) as exc:   # el servicio puede estar reiniciándose
+        except (httpx.HTTPError, OSError, KeyError, ValueError) as exc:   # reiniciándose, 429 o 503
             last = exc
         if last and not isinstance(last, Exception):
             return last
@@ -106,6 +108,7 @@ def test_t1_api_de_suscripciones_por_el_gateway():
     r = gw.post("/v2/subscriptions", json={"target_url": f"{RECEIVER_INTERNAL}/hooks/x", "events": ["closet.outfit.updated"]})
     assert r.status_code == 201
     assert r.headers.get("x-request-id"), "la respuesta pasó por el gateway"
+    assert r.headers.get("strict-transport-security"), "con la misma configuración de seguridad que la VM"
     sub = r.json()
     assert sub["id"] and len(sub["secret"]) == 64
 
@@ -131,10 +134,23 @@ def test_t1_firma_hmac_valida_y_firma_alterada_se_detecta():
     assert json.loads(body)["event_id"] == ev["event_id"]
     assert q["signature"] == expected_signature(sub["secret"], q["timestamp"], body)
     assert q["signature_valid"] is True, "el receptor recalculó el HMAC y coincide"
-    # Una firma alterada (cuerpo, timestamp o secreto) se detecta
-    assert q["signature"] != expected_signature(sub["secret"], q["timestamp"], body + b" ")
-    assert q["signature"] != expected_signature(sub["secret"], str(int(q["timestamp"]) + 1), body)
-    assert q["signature"] != expected_signature("otro-secreto", q["timestamp"], body)
+    assert q["status_returned"] == 200
+    # Se reenvía al receptor la misma entrega alterada: cuerpo cambiado, timestamp cambiado y firma
+    # hecha con otro secreto. El receptor recalcula el HMAC, la marca inválida y responde 401.
+    ts = q["timestamp"]
+    alteradas = [
+        (body + b" ", ts, q["signature"]),
+        (body, str(int(ts) + 1), q["signature"]),
+        (body, ts, expected_signature("otro-secreto", ts, body)),
+    ]
+    for cuerpo, marca, firma in alteradas:
+        r = rx.post(f"/hooks/{name}", content=cuerpo, headers={
+            "Content-Type": "application/json", "X-Event-Id": ev["event_id"], "X-Timestamp": marca,
+            "X-Signature": firma})
+        assert r.status_code == 401, "el receptor rechaza la firma alterada"
+        ultima = received(name)[-1]
+        assert ultima["signature_valid"] is False and ultima["status_returned"] == 401
+    reqs = received(name)
     # Dada de baja, ya no recibe nada
     gw.delete(f"/v2/subscriptions/{sub['id']}")
     publish("closet.outfit.updated")
@@ -178,14 +194,25 @@ def test_t3_un_4xx_no_se_reintenta_y_va_a_la_dlq():
 
 
 def test_t3_un_suscriptor_lento_no_demora_a_los_demas():
-    lento, rapido, etype = unique("lento"), unique("rapido"), unique("closet.t3b")
-    subscribe(lento, [etype], plan={"delay_seconds": SLOW_SECONDS})
-    subscribe(rapido, [etype], plan={})
-    t0 = time.time()
-    publish(etype)
-    q = wait_until(lambda: received(rapido), SLOW_SECONDS, interval=0.05, msg="entrega al suscriptor rápido")[0]
-    demora = q["received_at"] - t0
-    assert demora <= 1.0, f"el suscriptor rápido recibió a los {demora:.2f} s"
+    """El lento tarda SLOW_SECONDS y acumula SLOW_BACKLOG entregas (más que el tope global de 50
+    intentos simultáneos); aun así el suscriptor rápido recibe cada evento en 1 s o menos."""
+    lento, rapido = unique("lento"), unique("rapido")
+    solo_lento, ambos = unique("closet.t3lento"), unique("closet.t3b")
+    sub_lento = subscribe(lento, [solo_lento, ambos], plan={"delay_seconds": SLOW_SECONDS})
+    subscribe(rapido, [ambos], plan={})
+    try:
+        for _ in range(SLOW_BACKLOG):
+            publish(solo_lento)
+        wait_until(lambda: received(lento), 10, msg="el lento empezó a recibir")
+        for i in range(3):
+            t0 = time.time()
+            ev = publish(ambos)
+            q = wait_until(lambda: [x for x in received(rapido) if x["event_id"] == ev["event_id"]],
+                           SLOW_SECONDS, interval=0.05, msg="entrega al suscriptor rápido")[0]
+            demora = q["received_at"] - t0
+            assert demora <= 1.0, f"evento {i + 1}: el rápido recibió a los {demora:.2f} s"
+    finally:
+        gw.delete(f"/v2/subscriptions/{sub_lento['id']}")   # corta los reintentos del lento
 
 
 # ---------------------------------------------------------------- T4 (R4)
@@ -206,6 +233,11 @@ def test_t4_reinicio_con_reintento_pendiente_completa_sin_duplicar():
 
     d = wait_until(lambda: delivery_status(sub["id"], ev["event_id"], {"delivered", "failed"}), 60, msg="entrega terminada")
     assert d["status"] == "delivered"
+    # Retomó desde donde estaba: el receptor recibió exactamente los 4 intentos del guion
+    # (500, 500, 500, 200) y ninguno más. Si el kill cortó un intento a mitad de camino, ese intento
+    # no llegó a registrarse, por eso attempts puede ser 3 o 4; nunca vuelve a cero.
+    assert len(received(name)) == 4
+    assert d["attempts"] == d["total_attempts"] and d["attempts"] in (3, 4), d
     exitos = [q for q in received(name) if 200 <= q["status_returned"] < 300]
     assert len(exitos) == 1
 
