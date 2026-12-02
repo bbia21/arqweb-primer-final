@@ -13,7 +13,7 @@ notify-svc envía a cada suscriptor un **POST** a su `target_url`.
 | `X-Signature` | `sha256=5f0c…e9` | `HMAC-SHA256(secret, X-Timestamp + "." + cuerpo)` en hexadecimal |
 | `X-Subscription-Id` | `eef5749e-…` | Suscripción que originó la entrega |
 | `X-Delivery-Id` | `493d3d78…` | Id de la entrega (igual en todos los intentos) |
-| `X-Delivery-Attempt` | `2` | Número de intento (1 a 5) |
+| `X-Delivery-Attempt` | `2` | Número de intento dentro del ciclo actual (1 a 5; vuelve a 1 después de un redrive) |
 | `X-Request-ID` | `…` | Correlación con los logs de la plataforma |
 
 ## Cuerpo
@@ -56,3 +56,8 @@ Se firma el **cuerpo crudo** (bytes recibidos), no un JSON re-serializado.
 | 2xx | Entrega `delivered` |
 | 5xx, 429, timeout (3 s) o error de conexión | Reintenta a los 1, 2, 4 y 8 s (máximo 5 intentos) |
 | Otro 4xx (o 3xx) | Entrega `failed` sin reintentos; va a `notify.dlq` |
+| Firma inválida | El suscriptor debería responder **401**: notify-svc lo toma como 4xx definitivo y no reintenta |
+
+Si el suscriptor tarda más de 3 s, notify-svc corta el intento y lo reintenta aunque el suscriptor
+lo haya terminado de procesar: puede recibir el mismo evento más de una vez, y por eso deduplica por
+`X-Event-Id`.

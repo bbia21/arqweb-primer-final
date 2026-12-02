@@ -11,12 +11,12 @@ sequenceDiagram
     N->>R: crea entrega D = sha256(sub:E) si no existe, agendada para ya
     N-->>MQ: ack (recién con la entrega guardada)
 
-    N->>R: toma D vencida (lease 10 s)
+    N->>R: toma D vencida (lease 10 s, máx. 5 intentos simultáneos por suscriptor)
     N->>S: POST intento 1 (X-Event-Id, X-Timestamp, X-Signature)
     S-->>N: 500
     N->>R: D pending, attempts=1, próximo intento en 1 s
 
-    Note over N,R: si notify-svc se reinicia acá, D sigue en Redis y se retoma al volver
+    Note over N,R: si notify-svc se reinicia acá, D sigue en Redis y se retoma al vencer el lease
 
     N->>R: toma D vencida
     N->>S: POST intento 2 (nueva firma, mismo cuerpo)
@@ -25,10 +25,15 @@ sequenceDiagram
 
     N->>R: toma D vencida
     N->>S: POST intento 3
-    S-->>N: 200
-    N->>R: D delivered, attempts=3, last_status_code=200, latencia
-
-    alt camino de error: 4xx o 5 intentos agotados
+    alt 2xx
+        S-->>N: 200
+        N->>R: D delivered, attempts=3, last_status_code=200, latencia
+    else 5xx, 429, timeout o sin conexión, y quedan intentos
+        S-->>N: 503
+        N->>R: D pending, attempts=3, próximo intento en 4 s (después 8 s)
+    else otro 4xx, o 5 intentos agotados
+        S-->>N: 400
         N->>R: D failed
         N->>MQ: publica el detalle en notify.dlq
+        Note over N,S: si falló por caída del suscriptor, POST /redrive la vuelve a pending (total_attempts conserva el historial)
     end

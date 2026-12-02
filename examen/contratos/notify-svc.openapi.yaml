@@ -9,8 +9,14 @@ info:
     Suscripciones de sistemas externos a los eventos de Libre Closet Cloud Native.
     Expuesto a través del gateway en https://api.librecloset.arqweb.test.
     El formato de la petición saliente (cabeceras, cuerpo y firma) está en webhook-saliente.md.
+
+    Seguridad: esta API no tiene autenticación propia (security: []). Cualquiera que llegue al gateway
+    puede listar, dar de baja o reenviar suscripciones; es una limitación declarada en EXAMEN.md y en
+    ADR-011, y se resolvería con un token (variante C). El gateway aplica TLS 1.3 y un límite de
+    20 pedidos/s por IP (429), y responde 503 JSON si notify-svc no está disponible.
 servers:
   - url: https://api.librecloset.arqweb.test
+security: []
 tags:
   - name: subscriptions
 paths:
@@ -29,6 +35,8 @@ paths:
               target_url: https://sistema-externo.example/hooks/closet
               events: [closet.outfit.updated, closet.calendar.*]
       responses:
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
         "201":
           description: Suscripción creada
           headers:
@@ -49,6 +57,8 @@ paths:
       summary: Lista las suscripciones, nunca con el secreto
       description: Lista todas las suscripciones activas. El secreto nunca se incluye.
       responses:
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
         "200":
           description: Suscripciones
           content:
@@ -63,6 +73,8 @@ paths:
       summary: Una suscripción, sin el secreto
       description: Devuelve una suscripción sin su secreto.
       responses:
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
         "200":
           description: Suscripción
           content:
@@ -79,6 +91,8 @@ paths:
       summary: Baja de una suscripción. Las entregas pendientes terminan como failed.
       description: Da de baja la suscripción. Sus entregas pendientes terminan en failed con last_error subscription_deleted.
       responses:
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
         "204":
           description: Dada de baja
         "404":
@@ -100,6 +114,8 @@ paths:
           required: false
           schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
       responses:
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
         "200":
           description: Entregas, de la más nueva a la más vieja
           content:
@@ -122,6 +138,8 @@ paths:
         Cada entrega reenviada empieza un ciclo nuevo de hasta 5 intentos. Un 4xx definitivo no se
         reenvía y una entrega delivered nunca se vuelve a enviar.
       responses:
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
         "202":
           description: Entregas reenviadas
           content:
@@ -141,6 +159,19 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 components:
+  responses:
+    TooManyRequests:
+      description: El gateway limitó el pedido (más de 20 pedidos/s por IP)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/GatewayError" }
+          example: { error: too_many_requests, request_id: 3f6c0a1e9b2d4c7f }
+    Unavailable:
+      description: El gateway no pudo llegar a notify-svc (caído o reiniciándose)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/GatewayError" }
+          example: { error: service_unavailable, detail: el servicio no esta disponible, request_id: 3f6c0a1e9b2d4c7f }
   parameters:
     SubscriptionId:
       name: id
@@ -201,14 +232,15 @@ components:
         status:
           type: string
           enum: [pending, delivered, failed]
-        attempts: { type: integer, minimum: 0, maximum: 5 }
+        attempts: { type: integer, minimum: 0, maximum: 5, description: Intentos del ciclo actual (vuelve a 0 con un redrive) }
+        total_attempts: { type: integer, minimum: 0, description: "Todos los intentos de la entrega, también los anteriores a un redrive" }
         last_status_code: { type: [integer, "null"] }
         last_error: { type: [string, "null"], description: "timeout, error de conexión o subscription_deleted" }
         created_at: { type: [number, "null"] }
         updated_at: { type: [number, "null"] }
         next_attempt_at: { type: [number, "null"], description: Solo en pending }
         delivered_at: { type: [number, "null"] }
-        latency_seconds: { type: [number, "null"], description: Desde que llegó el evento hasta el 2xx }
+        latency_seconds: { type: [number, "null"], description: "Desde que notify-svc recibió el evento del broker hasta el 2xx del suscriptor (incluye reintentos y el tiempo hasta un redrive)" }
         redrives: { type: integer, minimum: 0, description: Veces que se reenvió desde failed }
     DeliveryList:
       type: object
@@ -219,6 +251,13 @@ components:
         deliveries:
           type: array
           items: { $ref: "#/components/schemas/Delivery" }
+    GatewayError:
+      type: object
+      required: [error, request_id]
+      properties:
+        error: { type: string, enum: [too_many_requests, service_unavailable] }
+        detail: { type: string }
+        request_id: { type: string }
     Error:
       type: object
       required: [error, detail]
