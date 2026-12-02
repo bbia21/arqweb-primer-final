@@ -106,12 +106,15 @@ Capturas en `examen/evidencias/` (`EX-B-E1-*`, con el prompt de la VM):
 
 | Medición | Valor |
 | --- | --- |
-| Entregas firmadas y verificadas (10 ediciones de 10 outfits) | [COMPLETAR] / 10 |
-| Latencia p50 / p95 (funcionamiento normal) | [COMPLETAR] ms / [COMPLETAR] ms |
-| Receptor detenido | [COMPLETAR] s (de [COMPLETAR] a [COMPLETAR]), 5 ediciones |
-| Intentos de cada una con el receptor caído | 5 intentos (esperas de 1, 2, 4 y 8 s) → `failed`, [COMPLETAR] mensajes en `notify.dlq` |
-| Resultado final de las 5 | [COMPLETAR] |
+| Entregas firmadas y verificadas (10 ediciones de 10 outfits) | 10 / 10 delivered, 1 intento cada una, firma OK |
+| Latencia p50 / p95 (funcionamiento normal) | 44 ms / 214 ms (máx. 214 ms) |
+| Receptor detenido | 61 s (de 23:03:20 a 23:04:20), 5 ediciones |
+| Intentos de cada una con el receptor caído | 5 intentos (esperas de 1, 2, 4 y 8 s) → `failed`; `notify.dlq` con 10 mensajes (estos 5 más 5 de la prueba del 30/11) |
+| Resultado final de las 5 | redrive a las 23:08:13 → 15 / 15 delivered; cada una con 6 intentos totales (5 fallidos + 1 exitoso) y 1 redrive, firma OK, sin duplicados en el receptor |
 
-Las entregas recuperadas tienen una latencia de varios minutos porque se mide desde que notify-svc
-recibió el evento hasta el 2xx, y eso incluye el tiempo con el receptor apagado y hasta el redrive.
-No es demora del servicio: con el receptor funcionando, las entregas tardaron [COMPLETAR] ms (p50).
+Las 5 ediciones con el receptor caído son segundas ediciones de los outfits 1 a 5 (la base tiene 10
+outfits); cada edición genera un evento con su propio `event_id`, así que son 5 entregas nuevas.
+
+Las entregas recuperadas tienen unos 290 s de latencia porque se mide desde que notify-svc recibió el
+evento hasta el 2xx, y eso incluye el tiempo con el receptor apagado y hasta el redrive. No es demora
+del servicio: con el receptor funcionando, las entregas tardaron 44 ms (p50) y 214 ms (p95).
