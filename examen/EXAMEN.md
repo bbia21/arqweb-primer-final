@@ -90,6 +90,11 @@ docker --context cna-node1 compose -p vm2 -f cna/deploy/vm2/docker-compose.yml \
 - En la evidencia E1, las ediciones se hicieron con `examen/e1.sh editar`, que actualiza el nombre de
   outfits distintos en la base del monolito (no se toca su código); el event-bridge las captura por CDC
   igual que una edición desde la interfaz.
+- El límite por suscriptor está probado con 60 entregas atrasadas del suscriptor lento. Con más de
+  unas 250 vencidas a la vez, el planificador (50 por vuelta, cada 0,2 s) puede demorar más de 1 s la
+  entrega a otro suscriptor; se resolvería tomando las entregas de forma equitativa por suscriptor.
+- La DLQ conserva los mensajes de entregas que después se recuperaron con redrive: sirve como
+  registro de fallos, no como lista de pendientes (el estado real está en /deliveries).
 
 ## Evidencia operativa (Parte 4)
 

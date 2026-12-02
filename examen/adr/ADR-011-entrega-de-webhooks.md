@@ -73,3 +73,9 @@ mensajes, y la plataforma no controla su disponibilidad.
   terminadas después de un plazo (por ejemplo 7 días) antes de que Redis llegue a su límite de memoria.
 - La API de suscripciones no tiene autenticación: cualquiera que llegue al gateway puede listar, dar de
   baja o reenviar suscripciones ajenas. Se resolvería con tokens por cliente (variante C).
+- El límite por suscriptor está probado con 60 entregas atrasadas del suscriptor lento. Con más de
+  unas 250 vencidas a la vez, el planificador (50 por vuelta, cada 0,2 s) puede demorar más de 1 s la
+  entrega a otro suscriptor; se resolvería tomando las entregas de forma equitativa por suscriptor.
+- La DLQ conserva los mensajes de entregas que después se recuperaron con redrive: sirve como
+  registro de fallos, no como lista de pendientes (el estado real está en /deliveries).
+
